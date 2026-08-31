@@ -93,6 +93,24 @@ p, label, .stMarkdown, span, .stCaption {{
     border-radius: 12px;
     backdrop-filter: blur(6px);
 }}
+
+/* ---- Center every displayed image on the page ---- */
+[data-testid="stImage"] {{
+    display: flex !important;
+    justify-content: center !important;
+    width: 100% !important;
+}}
+
+/* ---- Force the browser to smooth-scale every displayed image instead of
+   using its default "pixelated/nearest" upscaling, which is what was
+   making the small SAR images look blocky when stretched to full width ---- */
+[data-testid="stImage"] img {{
+    image-rendering: auto !important;
+    image-rendering: -webkit-optimize-contrast !important;
+    display: block !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}}
 </style>
 """, unsafe_allow_html=True)
 
@@ -103,6 +121,7 @@ uploaded_file = st.file_uploader(
     "Upload SAR Image",
     type=["jpg", "jpeg", "png"]
 )
+
 
 def draw_label(draw, position, text, box_color):
     x, y = position
@@ -119,13 +138,53 @@ def draw_label(draw, position, text, box_color):
         fill=box_color
     )
 
+
+def sharp_upscale(img_array, min_width=1000):
+    """
+    Upscale a small/blocky image with a smooth interpolation (Lanczos)
+    before it gets shown, so it never looks pixelated when Streamlit
+    stretches it to fill the column width. Images already big enough
+    are left untouched. Works for both grayscale and RGB numpy arrays.
+    """
+    h, w = img_array.shape[:2]
+    if w >= min_width:
+        return img_array
+    scale = min_width / float(w)
+    new_w = int(w * scale)
+    new_h = int(h * scale)
+    return cv2.resize(img_array, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
+
+
+# Fixed display width (in pixels) for every image shown on the page.
+# Lower this if you want images to appear even smaller, raise it if you
+# want them bigger — this is the single place that controls display size.
+DISPLAY_WIDTH = 650
+
+
+def show_image(img, caption=None):
+    """
+    Wrapper around st.image that always runs the array through
+    sharp_upscale first, whether we're given a PIL Image or a numpy array,
+    and always displays it centered at a fixed DISPLAY_WIDTH using a
+    columns layout (more reliable than CSS-only centering).
+    """
+    if isinstance(img, Image.Image):
+        arr = np.array(img)
+    else:
+        arr = img
+    arr = sharp_upscale(arr)
+    left, center, right = st.columns([1, 3, 1])
+    with center:
+        st.image(arr, width=DISPLAY_WIDTH, caption=caption)
+
+
 if uploaded_file is not None:
     image = Image.open(uploaded_file).convert("RGB")
     img_array = np.array(image)
     width, height = image.size
 
     st.subheader("1. Satellite Input")
-    st.image(image, use_container_width=True)
+    show_image(image)
 
     st.subheader("2. Preprocessing")
     st.write("Noise reduction and contrast enhancement applied to the raw SAR image.")
@@ -135,7 +194,7 @@ if uploaded_file is not None:
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     enhanced = clahe.apply(blurred)
     preprocessed_display = cv2.cvtColor(enhanced, cv2.COLOR_GRAY2RGB)
-    st.image(preprocessed_display, use_container_width=True)
+    show_image(preprocessed_display)
 
     st.subheader("3. Segmentation")
     st.write("Ice regions separated from open water using brightness thresholding.")
@@ -148,7 +207,7 @@ if uploaded_file is not None:
     seg_display = np.zeros((height, width, 3), dtype=np.uint8)
     seg_display[:, :] = (4, 15, 30)
     seg_display[cleaned == 255] = (180, 230, 255)
-    st.image(seg_display, use_container_width=True)
+    show_image(seg_display)
 
     st.subheader("4. Iceberg Detection")
 
@@ -162,7 +221,7 @@ if uploaded_file is not None:
             x, y, w, h = cv2.boundingRect(c)
             iceberg_boxes.append((x, y, x + w, y + h))
 
-    iceberg_boxes = sorted(iceberg_boxes, key=lambda b: (b[2]-b[0])*(b[3]-b[1]), reverse=True)
+    iceberg_boxes = sorted(iceberg_boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
 
     detection_image = image.copy()
     detection_draw = ImageDraw.Draw(detection_image)
@@ -177,7 +236,7 @@ if uploaded_file is not None:
         center_y = (y1 + y2) // 2
         iceberg_centers.append((center_x, center_y))
 
-    st.image(detection_image, use_container_width=True)
+    show_image(detection_image)
 
     if len(iceberg_boxes) == 0:
         st.warning("No significant iceberg regions detected in this image.")
@@ -207,7 +266,7 @@ if uploaded_file is not None:
             speed = round(random.uniform(0.3, 1.8), 2)
             direction = random.choice(["North-East", "South-East", "North-West", "South"])
             drift_forecasts.append((speed, direction))
-        st.image(trajectory_image, use_container_width=True)
+        show_image(trajectory_image)
 
         st.subheader("7. Drift Forecast (Simulated)")
         st.caption("Illustrative demo — real forecast requires historical drift data.")
@@ -228,7 +287,7 @@ if uploaded_file is not None:
                 (center_x - 10, center_y - 10, center_x + 10, center_y + 10),
                 fill="white"
             )
-        st.image(hazard_image, use_container_width=True)
+        show_image(hazard_image)
         st.error("Red zones represent iceberg danger areas based on detected positions.")
 
         st.subheader("9. Safety-First Route Optimization")
@@ -249,12 +308,12 @@ if uploaded_file is not None:
         ]
 
         route_draw.line(route_points, fill=(0, 255, 120), width=6, joint="curve")
-        route_draw.ellipse((start[0]-12, start[1]-12, start[0]+12, start[1]+12), fill="lime")
-        route_draw.ellipse((destination[0]-12, destination[1]-12, destination[0]+12, destination[1]+12), fill="cyan")
-        draw_label(route_draw, (start[0], start[1]+20), "START", "green")
-        draw_label(route_draw, (destination[0]-90, destination[1]+30), "DESTINATION", "blue")
+        route_draw.ellipse((start[0] - 12, start[1] - 12, start[0] + 12, start[1] + 12), fill="lime")
+        route_draw.ellipse((destination[0] - 12, destination[1] - 12, destination[0] + 12, destination[1] + 12), fill="cyan")
+        draw_label(route_draw, (start[0], start[1] + 20), "START", "green")
+        draw_label(route_draw, (destination[0] - 90, destination[1] + 30), "DESTINATION", "blue")
 
-        st.image(route_image, use_container_width=True)
+        show_image(route_image)
         st.success("Safe route generated by avoiding detected iceberg danger zones.")
 
         route_distance = 248
